@@ -502,6 +502,80 @@ case 'carnet':
                     'C'
                 );
             }
+
+            // Cuantas lineas ocupara $txt dentro de una celda de ancho $w
+            // (receta oficial de FPDF; necesita la fuente ya seleccionada).
+            function NbLines(float $w, string $txt): int {
+                $cw = $this->CurrentFont['cw'];
+                $wmax = ($w - 2 * $this->cMargin) * 1000 / $this->FontSize;
+                $s = str_replace("\r", '', $txt);
+                $nb = strlen($s);
+                if ($nb > 0 && $s[$nb - 1] === "\n") $nb--;
+                $sep = -1; $i = 0; $j = 0; $l = 0; $nl = 1;
+                while ($i < $nb) {
+                    $c = $s[$i];
+                    if ($c === "\n") { $i++; $sep = -1; $j = $i; $l = 0; $nl++; continue; }
+                    if ($c === ' ') $sep = $i;
+                    $l += $cw[$c];
+                    if ($l > $wmax) {
+                        if ($sep === -1) { if ($i === $j) $i++; }
+                        else $i = $sep + 1;
+                        $sep = -1; $j = $i; $l = 0; $nl++;
+                    } else {
+                        $i++;
+                    }
+                }
+                return $nl;
+            }
+
+            // Encabezado de la tabla del expediente (se repite en cada pagina).
+            function EncabezadoTabla(): void {
+                $t = $this->conv;
+                $this->SetFillColor(230, 240, 248);
+                $this->SetFont('Helvetica', 'B', 8);
+                $this->Cell(112, 7, $t('Descripcion'), 1, 0, 'C', true);
+                $this->Cell(24, 7, $t('Fecha'), 1, 0, 'C', true);
+                $this->Cell(28, 7, $t('Tipo'), 1, 0, 'C', true);
+                $this->Cell(26, 7, $t('Peso'), 1, 1, 'C', true);
+                $this->SetFont('Helvetica', '', 8);
+            }
+
+            // Dibuja UNA fila completa. Se calcula primero el alto real y el
+            // salto de pagina se decide ANTES de dibujar nada, de modo que las
+            // 4 celdas de la fila siempre caen en la misma pagina.
+            function FilaRegistro(string $desc, string $fecha, string $tipo, string $peso): void {
+                $lh = 5;
+                $lineas = $this->NbLines(112, $desc);
+                $alto = max($lineas * $lh, 7);
+                $libre = $this->PageBreakTrigger - $this->GetY();
+                // Fila mas alta que una pagina entera: caso extremo (descripcion
+                // gigantesca). Se deja fluir el texto y las demas celdas van aparte.
+                $enorme = $alto > ($this->PageBreakTrigger - 60);
+                if (!$enorme && $alto > $libre) {
+                    $this->AddPage();
+                    $this->EncabezadoTabla();
+                }
+                $x = $this->GetX();
+                $y = $this->GetY();
+                if ($enorme) {
+                    $this->MultiCell(112, $lh, $desc, 1, 'L');
+                    $this->SetXY($x, $this->GetY());
+                    $this->Cell(112, 7, '', 1, 0);
+                    $this->Cell(24, 7, $fecha, 1, 0, 'C');
+                    $this->Cell(28, 7, $tipo, 1, 0, 'C');
+                    $this->Cell(26, 7, $peso, 1, 1, 'C');
+                    return;
+                }
+                $this->Rect($x, $y, 112, $alto);
+                // Texto centrado verticalmente dentro de la celda de descripcion
+                $this->SetXY($x, $y + ($alto - $lineas * $lh) / 2);
+                $this->MultiCell(112, $lh, $desc, 0, 'L');
+                $this->SetXY($x + 112, $y);
+                $this->Cell(24, $alto, $fecha, 1, 0, 'C');
+                $this->Cell(28, $alto, $tipo, 1, 0, 'C');
+                $this->Cell(26, $alto, $peso, 1, 0, 'C');
+                $this->SetXY($x, $y + $alto);
+            }
         }
     }
     $pdf = new CarnetPDF('P', 'mm', 'Letter');
@@ -841,126 +915,17 @@ case 'carnet':
         1
     );
     $pdf->Ln(2);
-    $pdf->SetFillColor(
-        230,
-        240,
-        248
-    );
-    $pdf->SetFont(
-        'Helvetica',
-        'B',
-        8
-    );
-    $pdf->Cell(
-        112,
-        7,
-        $t('Descripcion'),
-        1,
-        0,
-        'C',
-        true
-    );
-    $pdf->Cell(
-        24,
-        7,
-        $t('Fecha'),
-        1,
-        0,
-        'C',
-        true
-    );
-    $pdf->Cell(
-        28,
-        7,
-        $t('Tipo'),
-        1,
-        0,
-        'C',
-        true
-    );
-    $pdf->Cell(
-        26,
-        7,
-        $t('Peso'),
-        1,
-        1,
-        'C',
-        true
-    );
-    $pdf->SetFont(
-        'Helvetica',
-        '',
-        8
-    );
+    $pdf->EncabezadoTabla();
     if (!$registros) {
-        $pdf->Cell(
-            190,
-            8,
-            $t(
-                'Sin registros clinicos todavia.'
-            ),
-            1,
-            1,
-            'C'
-        );
+        $pdf->Cell(190, 8, $t('Sin registros clinicos todavia.'), 1, 1, 'C');
     } else {
         foreach ($registros as $r) {
-            $yAntes = $pdf->GetY();
-            $xAntes = $pdf->GetX();
-            $pdf->MultiCell(
-                112,
-                5,
-                $t(
-                    $r['descripcion'] ?: '-'
-                ),
-                1
-            );
-            $alto =
-                max(
-                    $pdf->GetY() - $yAntes,
-                    7
-                );
-            $pdf->SetXY(
-                $xAntes + 112,
-                $yAntes
-            );
-
-            $pdf->Cell(
-                24,
-                $alto,
-                $t(
-                    $r['fecha'] ?: '-'
-                ),
-                1,
-                0,
-                'C'
-            );
-            $pdf->Cell(
-                28,
-                $alto,
-                $t(
-                    $r['tipo'] ?: '-'
-                ),
-                1,
-                0,
-                'C'
-            );
-            $peso =
-                $r['peso'] !== null &&
-                $r['peso'] !== ''
-                    ? $r['peso'] . ' kg'
-                    : '-';
-            $pdf->Cell(
-                26,
-                $alto,
-                $t($peso),
-                1,
-                0,
-                'C'
-            );
-            $pdf->SetXY(
-                $xAntes,
-                $yAntes + $alto
+            $peso = ($r['peso'] !== null && $r['peso'] !== '') ? $r['peso'] . ' kg' : '-';
+            $pdf->FilaRegistro(
+                $t($r['descripcion'] ?: '-'),
+                $t($r['fecha'] ?: '-'),
+                $t($r['tipo'] ?: '-'),
+                $t($peso)
             );
         }
     }
