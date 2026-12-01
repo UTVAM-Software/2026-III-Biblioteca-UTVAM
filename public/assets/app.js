@@ -2,7 +2,7 @@
 'use strict';
 // Ruta de la API relativa a frontend/index.html. Requiere que frontend/ y backend/ estén
 // uno junto al otro (como en el repositorio).
-const API = '../backend/api/index.php';
+const API = '/api/index.php';
 const $ = (s, root=document) => root.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const today = () => { const d=new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };

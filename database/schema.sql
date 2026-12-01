@@ -1,8 +1,6 @@
 -- Sistema de Gestión Veterinaria — estructura de la base de datos
 -- Impórtalo en phpMyAdmin (pestaña "Importar"). Si tu hosting ya te dio una BD vacía,
 -- borra las 2 primeras líneas (CREATE DATABASE / USE) y selecciona tu BD antes de importar.
-CREATE DATABASE IF NOT EXISTS clinica_veterinaria CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-USE clinica_veterinaria;
 
 CREATE TABLE IF NOT EXISTS especies (
   id INT AUTO_INCREMENT PRIMARY KEY,

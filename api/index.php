@@ -7,9 +7,31 @@ date_default_timezone_set($cfg['zona']);
 session_set_cookie_params([
     'httponly' => true,
     'samesite' => 'Lax',
-    'secure'   => !empty($_SERVER['HTTPS']),
+    'secure'   => !empty($_SERVER['HTTPS']) || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https',
 ]);
-session_start();
+// Vercel es serverless: cada petición puede caer en una instancia distinta, así que las
+// sesiones PHP (archivos) se perderían. Se guardan en la tabla `sesiones` de MySQL.
+class SesionBD implements SessionHandlerInterface {
+    public function open(string $p, string $n): bool { return true; }
+    public function close(): bool { return true; }
+    public function read(string $id): string|false {
+        $s = db()->prepare('SELECT datos FROM sesiones WHERE id = ? AND expira > NOW()');
+        $s->execute([$id]);
+        return (string)($s->fetchColumn() ?: '');
+    }
+    public function write(string $id, string $data): bool {
+        db()->prepare('REPLACE INTO sesiones (id, datos, expira) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 8 HOUR))')
+            ->execute([$id, $data]);
+        return true;
+    }
+    public function destroy(string $id): bool {
+        db()->prepare('DELETE FROM sesiones WHERE id = ?')->execute([$id]);
+        return true;
+    }
+    public function gc(int $max): int|false {
+        return db()->exec('DELETE FROM sesiones WHERE expira < NOW()');
+    }
+}
 header('Content-Type: application/json; charset=utf-8');
 
 const ESTADOS = ['PROGRAMADA', 'ATENDIDA', 'CANCELADA', 'NO_ASISTIO'];
@@ -27,13 +49,16 @@ function db(): PDO {
     if ($pdo === null) {
         $d = $cfg['db'];
         $pdo = new PDO(
-            "mysql:host={$d['host']};dbname={$d['name']};charset=utf8mb4",
+            "mysql:host={$d['host']};port=" . ($d['port'] ?? 3306) . ";dbname={$d['name']};charset=utf8mb4",
             $d['user'], $d['pass'],
             [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]
         );
     }
     return $pdo;
 }
+
+session_set_save_handler(new SesionBD(), true);
+session_start();
 
 function fechaValida(string $f): bool {
     $d = DateTime::createFromFormat('Y-m-d', $f);
@@ -255,18 +280,18 @@ try {
                 $nombre = trim((string)($in['nombre'] ?? ''));
                 if (mb_strlen($nombre) < 2) fail('El nombre de la mascota es obligatorio (mínimo 2 caracteres).');
 
-                $foto = '';
+                $foto = ''; $fotoData = null; $fotoMime = null;
                 if (!empty($_FILES['foto']['tmp_name']) && $_FILES['foto']['error'] === UPLOAD_ERR_OK) {
                     if ($_FILES['foto']['size'] > 3 * 1024 * 1024) fail('La foto pesa más de 3 MB.');
                     $mime = (new finfo(FILEINFO_MIME_TYPE))->file($_FILES['foto']['tmp_name']);
                     $ext = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'][$mime] ?? null;
                     if (!$ext) fail('La foto debe ser JPG, PNG o WEBP.');
-                    $dir = __DIR__ . '/storage/fotos';
-                    if (!is_dir($dir)) mkdir($dir, 0755, true);
+                    // Almacenamiento persistente: la imagen se guarda en MySQL (MEDIUMBLOB), no en disco.
+                    $fotoData = file_get_contents($_FILES['foto']['tmp_name']);
+                    $fotoMime = $mime;
                     $foto = bin2hex(random_bytes(12)) . '.' . $ext;
-                    if (!move_uploaded_file($_FILES['foto']['tmp_name'], "$dir/$foto")) fail('No se pudo guardar la foto.', 500);
                 }
-                $s = db()->prepare('INSERT INTO pacientes (nombre, especie, propietario, telefono, foto, notas) VALUES (?,?,?,?,?,?)');
+                $s = db()->prepare('INSERT INTO pacientes (nombre, especie, propietario, telefono, foto, notas, foto_data, foto_mime) VALUES (?,?,?,?,?,?,?,?)');
                 $s->execute([
                     $nombre,
                     trim((string)($in['especie'] ?? '')),
@@ -274,6 +299,8 @@ try {
                     trim((string)($in['telefono'] ?? '')),
                     $foto,
                     trim((string)($in['notas'] ?? '')),
+                    $fotoData,
+                    $fotoMime,
                 ]);
                 out(['ok' => true, 'mensaje' => 'Paciente agregado correctamente.', 'id' => (int)db()->lastInsertId()], 201);
             }
@@ -300,14 +327,13 @@ try {
 
         case 'foto':
             requiere('pacientes.ver');
-            $s = db()->prepare('SELECT foto FROM pacientes WHERE id = ?');
+            $s = db()->prepare('SELECT foto_data, foto_mime FROM pacientes WHERE id = ?');
             $s->execute([(int)($_GET['id'] ?? 0)]);
-            $f = (string)$s->fetchColumn();
-            $ruta = __DIR__ . '/storage/fotos/' . basename($f);
-            if ($f === '' || !is_file($ruta)) fail('Sin foto.', 404);
-            header('Content-Type: ' . (new finfo(FILEINFO_MIME_TYPE))->file($ruta));
+            $f = $s->fetch();
+            if (!$f || $f['foto_data'] === null) fail('Sin foto.', 404);
+            header('Content-Type: ' . $f['foto_mime']);
             header('Cache-Control: private, max-age=3600');
-            readfile($ruta);
+            echo $f['foto_data'];
             exit;
 
         case 'citas':
@@ -588,40 +614,20 @@ case 'carnet':
     $pdf->AddPage();
     $fotoTmp = null;
     if (!empty($p['foto'])) {
-        $ruta = __DIR__ .
-            '/storage/fotos/' .
-            basename($p['foto']);
-        if (is_file($ruta)) {
-            $ext = strtolower(
-                pathinfo($ruta, PATHINFO_EXTENSION)
-            );
-            if (
-                in_array(
-                    $ext,
-                    ['jpg', 'jpeg', 'png'],
-                    true
-                )
-            ) {
-                $fotoTmp = $ruta;
+        $q = db()->prepare('SELECT foto_data, foto_mime FROM pacientes WHERE id = ?');
+        $q->execute([(int)$p['id']]);
+        $fd = $q->fetch();
+        if ($fd && $fd['foto_data'] !== null) {
+            $mime = $fd['foto_mime'];
+            $tmp = sys_get_temp_dir() . '/' . bin2hex(random_bytes(6));
+            if (in_array($mime, ['image/jpeg', 'image/png'], true)) {
+                $fotoTmp = $tmp . ($mime === 'image/png' ? '.png' : '.jpg');
+                file_put_contents($fotoTmp, $fd['foto_data']);
+            } elseif ($mime === 'image/webp' && function_exists('imagecreatefromstring')) {
+                $img = @imagecreatefromstring($fd['foto_data']);
+                if ($img) { $fotoTmp = $tmp . '.png'; imagepng($img, $fotoTmp); imagedestroy($img); }
             }
-            elseif (
-                $ext === 'webp' &&
-                function_exists('imagecreatefromwebp')
-            ) {
-                $img = @imagecreatefromwebp($ruta);
-                if ($img) {
-                    $fotoTmp =
-                        sys_get_temp_dir() .
-                        '/' .
-                        bin2hex(random_bytes(6)) .
-                        '.png';
-                    imagepng($img, $fotoTmp);
-                    imagedestroy($img);
-                    register_shutdown_function(
-                        fn() => @unlink($fotoTmp)
-                    );
-                }
-            }
+            if ($fotoTmp) { $t2 = $fotoTmp; register_shutdown_function(fn() => @unlink($t2)); }
         }
     }
     $yCarnet = $pdf->GetY();
@@ -1136,7 +1142,6 @@ case 'carnet':
             foreach (['especies', 'pacientes', 'citas', 'registros_clinicos', 'usuarios', 'roles', 'permisos', 'rol_permiso'] as $t) {
                 if (!db()->query("SHOW TABLES LIKE '$t'")->fetchColumn()) $errores[] = "Falta la tabla: $t";
             }
-            if (!is_writable(__DIR__ . '/storage/fotos')) $errores[] = 'La carpeta storage/fotos no tiene permiso de escritura.';
             if (!is_file(__DIR__ . '/lib/fpdf/fpdf.php')) $errores[] = 'Falta instalar FPDF (backend/api/lib/fpdf/fpdf.php) para poder imprimir el carnet.';
             out(['errores' => $errores]);
 
@@ -1144,6 +1149,6 @@ case 'carnet':
             fail('Ruta no encontrada.', 404);
     }
 } catch (Throwable $e) {
-    error_log('[dental] ' . $e->getMessage());
+    error_log('[veterinaria] ' . $e->getMessage());
     fail('Error interno del servidor. Revisa el log de PHP.', 500);
 }
