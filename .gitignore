@@ -1,18 +1,6 @@
-frontend/node_modules/
-frontend/dist/
-backend/api/config.php
-backend/api/storage/fotos/*
-!backend/api/storage/fotos/.htaccess
-!backend/api/storage/fotos/.gitkeep
-backend/api/lib/fpdf/fpdf.php
-backend/api/lib/fpdf/font/
+api/config.local.php
+.env
+.env.*
+*.zip
 repomix-output.xml
-Thumbs.db
-.vscode/
-.idea/
-
-# Configuración y fotos locales
-backend/api/config.php
-backend/api/storage/fotos/*
-!backend/api/storage/fotos/.gitkeep
-frontend/node_modules/
+.vercel
